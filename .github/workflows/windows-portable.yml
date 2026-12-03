@@ -1,0 +1,52 @@
+name: Ladybird native portable
+on:
+  push:
+    branches: [build/windows-portable]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: kit
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: LadybirdBrowser/ladybird
+          ref: a9d8e1e8bd44e1d4d4d605759ef8e99ad3446a36
+          path: upstream
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Install source-build tools
+        shell: pwsh
+        run: |
+          choco install -y pkgconfiglite nasm sccache --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $url = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.6/LLVM-23.1.6-win64.msi'
+          $msi = Join-Path $env:RUNNER_TEMP 'llvm.msi'
+          Invoke-WebRequest $url -OutFile $msi
+          $p = Start-Process msiexec.exe -ArgumentList @('/i', ('"{0}"' -f $msi),'/quiet','/norestart') -Wait -PassThru
+          if ($p.ExitCode -notin 0,3010) { throw "LLVM install: $($p.ExitCode)" }
+          'C:\Program Files\LLVM\bin' >> $env:GITHUB_PATH
+          'C:\Program Files\NASM' >> $env:GITHUB_PATH
+      - name: Fetch project-matched WASM tooling
+        shell: pwsh
+        run: |
+          $v='1.243.0'; $n="wasm-tools-$v-x86_64-windows"
+          $z=Join-Path $env:RUNNER_TEMP 'wasm-tools.zip'; $dst=Join-Path $env:RUNNER_TEMP 'lb-wasm-tools'
+          Invoke-WebRequest "https://github.com/bytecodealliance/wasm-tools/releases/download/v$v/$n.zip" -OutFile $z
+          Expand-Archive $z -DestinationPath $dst
+          (Get-ChildItem $dst -Filter wasm-tools.exe -Recurse | Select-Object -First 1).DirectoryName >> $env:GITHUB_PATH
+      - name: Build engine and UI, verify GUI and moving the profile
+        run: python kit/build.py upstream
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ladybird-Portable-x64
+          path: kit/dist/Ladybird-Portable-x64.zip
+          if-no-files-found: error

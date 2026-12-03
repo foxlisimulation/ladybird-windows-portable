@@ -1,0 +1,150 @@
+diff --git a/Libraries/LibCore/SystemWindows.cpp b/Libraries/LibCore/SystemWindows.cpp
+index 9423aef..56356e6 100644
+--- a/Libraries/LibCore/SystemWindows.cpp
++++ b/Libraries/LibCore/SystemWindows.cpp
+@@ -381,7 +381,9 @@ u64 physical_memory_bytes()
+ 
+ ErrorOr<ByteString> current_executable_path()
+ {
+-    return TRY(Process::get_name()).to_byte_string();
++    // Win32 returns backslashes, while AK::LexicalPath splits on '/'.
++    auto path = TRY(Process::get_name()).to_byte_string();
++    return path.replace("\\"sv, "/"sv);
+ }
+ 
+ ErrorOr<void> set_close_on_exec(int handle, bool enabled)
+diff --git a/Libraries/LibWebView/Application.cpp b/Libraries/LibWebView/Application.cpp
+index 920e2db..19c4dfd 100644
+--- a/Libraries/LibWebView/Application.cpp
++++ b/Libraries/LibWebView/Application.cpp
+@@ -823,6 +823,19 @@ ErrorOr<void> Application::create_profile([[maybe_unused]] Optional<StringView>
+     }
+ #endif
+ 
++#if defined(AK_OS_WINDOWS)
++    // Resolve from the running image, never from Explorer's working directory.
++    auto exe_path = TRY(Core::System::current_executable_path());
++    auto package_root = LexicalPath::dirname(LexicalPath::dirname(exe_path));
++    auto data_root = LexicalPath::join(package_root, "Data"sv);
++    ProfileRoots profile_roots {
++        .config = data_root.append("Settings"sv).string(),
++        .data = data_root.append("Storage"sv).string(),
++        .cache = data_root.append("Cache"sv).string(),
++        .runtime = data_root.append("Runtime"sv).string(),
++        .temporary = data_root.append("Temp"sv).string(),
++    };
++#else
+     ProfileRoots profile_roots {
+         .config = Core::StandardPaths::config_directory(),
+         .data = Core::StandardPaths::user_data_directory(),
+@@ -830,10 +843,6 @@ ErrorOr<void> Application::create_profile([[maybe_unused]] Optional<StringView>
+         .runtime = TRY(Core::StandardPaths::runtime_directory()),
+         .temporary = Core::StandardPaths::tempfile_directory(),
+     };
+-#if defined(AK_OS_WINDOWS)
+-    // These StandardPaths values already contain "Ladybird" on Windows. Use their parents as the platform roots for profile layouts.
+-    profile_roots.data = LexicalPath { profile_roots.data }.parent().string();
+-    profile_roots.cache = LexicalPath { profile_roots.cache }.parent().string();
+ #endif
+ 
+     m_instance_data_directory = LexicalPath::join(profile_roots.data, "Ladybird"sv).string();
+diff --git a/Libraries/LibWebView/CrashReport.cpp b/Libraries/LibWebView/CrashReport.cpp
+index 196ee60..0eb82ad 100644
+--- a/Libraries/LibWebView/CrashReport.cpp
++++ b/Libraries/LibWebView/CrashReport.cpp
+@@ -27,7 +27,7 @@ namespace WebView {
+ 
+ using namespace Core::CrashReportData;
+ 
+-static DisableSandbox s_disable_sandbox { DisableSandbox::No };
++[[maybe_unused]] static DisableSandbox s_disable_sandbox { DisableSandbox::No };
+ 
+ void CrashReport::set_sandbox_is_disabled(DisableSandbox disable_sandbox)
+ {
+diff --git a/Services/Compositor/FontSkia.cpp b/Services/Compositor/FontSkia.cpp
+index 1ce2160..310d17c 100644
+--- a/Services/Compositor/FontSkia.cpp
++++ b/Services/Compositor/FontSkia.cpp
+@@ -40,7 +40,7 @@
+ using Compositor::FontRasterizer;
+ 
+ static FontRasterizer s_font_rasterizer { FontRasterizer::Platform };
+-static bool s_use_test_font_rendering { false };
++[[maybe_unused]] static bool s_use_test_font_rendering { false };
+ 
+ #if defined(USE_FONTCONFIG)
+ static SkFontHinting to_skia_hinting(Gfx::FontHintingStyle style)
+diff --git a/UI/Qt/BrowserWindow.cpp b/UI/Qt/BrowserWindow.cpp
+index 790e9be..7bf8835 100644
+--- a/UI/Qt/BrowserWindow.cpp
++++ b/UI/Qt/BrowserWindow.cpp
+@@ -45,6 +45,9 @@
+ #include <QActionGroup>
+ #include <QApplication>
+ #include <QContextMenuEvent>
++#include <QDesktopServices>
++#include <QDir>
++#include <QUrl>
+ #include <QCursor>
+ #include <QFocusEvent>
+ #include <QGuiApplication>
+@@ -608,6 +611,12 @@ void BrowserWindow::initialize_ladybird_menu()
+     m_ladybird_menu->addAction(application.open_settings_action());
+     m_ladybird_menu->addMenu(application.inspect_menu());
+     m_ladybird_menu->addMenu(application.debug_menu());
++#if defined(AK_OS_WINDOWS)
++    m_ladybird_menu->addAction(tr("Open portable data folder"), this, [] {
++        auto dir = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../Data");
++        QDesktopServices::openUrl(QUrl::fromLocalFile(QDir::cleanPath(dir)));
++    });
++#endif
+     m_ladybird_menu->addMenu(application.help_menu());
+     // NB: On macOS, the application menu has Quit.
+ #if !defined(AK_OS_MACOS)
+diff --git a/UI/Qt/CMakeLists.txt b/UI/Qt/CMakeLists.txt
+index bc0b4f7..aba1dcd 100644
+--- a/UI/Qt/CMakeLists.txt
++++ b/UI/Qt/CMakeLists.txt
+@@ -300,7 +300,7 @@ endif()
+ create_ladybird_bundle(ladybird)
+ 
+ if (WIN32)
+-    ladybird_windows_bin(ladybird CONSOLE)
++    ladybird_windows_bin(ladybird) # Desktop GUI; use upstream mainCRTStartup.
+     qt_generate_deploy_script(
+         TARGET ladybird
+         OUTPUT_SCRIPT ladybird_deploy_script
+diff --git a/UI/Qt/main.cpp b/UI/Qt/main.cpp
+index 26f9f7d..0d891d4 100644
+--- a/UI/Qt/main.cpp
++++ b/UI/Qt/main.cpp
+@@ -33,6 +33,11 @@
+ #    include <UI/Qt/MacWindow.h>
+ #endif
+ 
++#if defined(AK_OS_WINDOWS)
++#    include <AK/Format.h>
++#    include <AK/Windows.h>
++#endif
++
+ ErrorOr<int> ladybird_main(Main::Arguments arguments)
+ {
+ #if !defined(AK_OS_WINDOWS)
+@@ -75,7 +80,16 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
+         Ladybird::install_qt_geolocation_provider();
+ #endif
+ 
+-    OwnPtr<Ladybird::Application> app = TRY(Ladybird::Application::create(arguments));
++    auto creation = Ladybird::Application::create(arguments);
++#if defined(AK_OS_WINDOWS)
++    if (creation.is_error()) {
++        auto message = ByteString::formatted("Ladybird could not initialize.\n{}\n\nExtract the full ZIP to a writable local folder.", creation.error());
++        auto wide = QString::fromUtf8(message.characters(), static_cast<qsizetype>(message.length())).toStdWString();
++        if (!any_of(arguments.strings, [](auto argument) { return argument.starts_with("--headless"sv); }))
++            MessageBoxW(nullptr, wide.c_str(), L"Ladybird Portable", MB_OK | MB_ICONERROR);
++    }
++#endif
++    OwnPtr<Ladybird::Application> app = TRY(move(creation));
+     if (auto exit_status = app->exit_status_if_done(); exit_status.has_value())
+         return *exit_status;
+ 
