@@ -1,0 +1,2 @@
+# Upstream checks out C++ as LF even on Windows; patches must keep matching LF context.
+*.patch text eol=lf
