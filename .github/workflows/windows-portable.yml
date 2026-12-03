@@ -47,7 +47,12 @@ jobs:
           Expand-Archive $z -DestinationPath $dst
           (Get-ChildItem $dst -Filter wasm-tools.exe -Recurse | Select-Object -First 1).DirectoryName >> $env:GITHUB_PATH
       - name: Build engine and UI, verify GUI and moving the profile
-        run: python kit/build.py upstream
+        shell: pwsh
+        run: |
+          $src = Join-Path ([IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)) 'lb'
+          [IO.Directory]::Move((Join-Path $env:GITHUB_WORKSPACE 'upstream'), $src)
+          python kit/build.py $src
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         with:
           name: Ladybird-Portable-x64
