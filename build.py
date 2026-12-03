@@ -12,7 +12,27 @@ def prepare(src):
     patch=HERE/'portable.patch'
     if sp.run(['git','apply','--reverse','--check',str(patch)],cwd=src,capture_output=True).returncode:
         cmd('git','apply','--check',patch,cwd=src); cmd('git','apply',patch,cwd=src)
-def gather(src,b,install,stage,env):
+def find_crt(env):
+    # os.environ on Windows is case-insensitive; its dict copy is not.
+    e = {key.upper(): value for key, value in env.items()}
+    roots = []
+    if e.get('VCTOOLSREDISTDIR'):
+        roots.append(Path(e['VCTOOLSREDISTDIR']))
+    vc = []
+    if e.get('VCINSTALLDIR'):
+        vc.append(Path(e['VCINSTALLDIR']))
+    if e.get('VSINSTALLDIR'):
+        vc.append(Path(e['VSINSTALLDIR']) / 'VC')
+    def version(path):
+        return tuple(int(x) for x in path.name.split('.') if x.isdigit())
+    for base in vc:
+        roots.extend(sorted((base / 'Redist' / 'MSVC').glob('14.*'), key=version, reverse=True))
+    for root in roots:
+        for kit in sorted((root / 'x64').glob('Microsoft.VC*.CRT'), reverse=True):
+            if all((kit / dll).is_file() for dll in ('vcruntime140.dll', 'msvcp140.dll')):
+                return kit
+    raise RuntimeError('No x64 VC release CRT in VS redist paths: ' + ', '.join(map(str, roots)))
+def gather(src,b,install,stage,crt):
     out=stage/'bin'
     shutil.copytree(install/'bin',out)
     shutil.copytree(install/'share',stage/'share')
@@ -26,11 +46,7 @@ def gather(src,b,install,stage,env):
             if base.is_dir() and any(base.glob('*.dll')):
                 shutil.copytree(base,out/group,dirs_exist_ok=True);break
     # App-local MS release runtime, never copy DLLs out of Windows/System32.
-    crt=env.get('VCToolsRedistDir')
-    if not crt: raise RuntimeError('Use the Visual Studio x64 developer environment (VCToolsRedistDir is missing).')
-    kits=list((Path(crt)/'x64').glob('Microsoft.VC*.CRT'))
-    if not kits:raise RuntimeError('Visual C++ redistributable folder missing')
-    for dll in sorted(kits)[-1].glob('*.dll'): shutil.copy2(dll,out/dll.name)
+    for dll in crt.glob('*.dll'): shutil.copy2(dll,out/dll.name)
     for file in ['bin/ladybird.exe','bin/platforms/qwindows.dll','bin/ladybird-render.exe','bin/ladybird-net.exe','bin/vcruntime140.dll','share/Lagom/ladybird/ladybird.css']:
         if not (stage/file).is_file():raise RuntimeError('Missing from staging: '+file)
     shutil.copy2(src/'LICENSE',stage/'LICENSE-Ladybird.txt')
@@ -42,8 +58,10 @@ def build(src,out):
     if sys.platform!='win32':raise RuntimeError('Requires native Windows x64, VS x64 Developer Shell and clang-cl.')
     for t in ['clang-cl','cl','ninja','cmake','git','rustup']:
         if not shutil.which(t):raise RuntimeError('Missing build tool: '+t)
-    prepare(src)
     env=os.environ.copy()
+    crt=find_crt(env)
+    print('Using x64 release CRT:', crt, flush=True)
+    prepare(src)
     env.update(LADYBIRD_SOURCE_DIR=str(src),LADYBIRD_MAIN_SOURCE_DIR=str(src),VCPKG_ROOT=str(src/'Build'/'vcpkg-release'),RUSTFLAGS='-C target-cpu=x86-64-v2')
     cmd('rustup','show','active-toolchain',cwd=src,env=env)
     cmd(sys.executable,'Meta/ladybird.py','vcpkg','--preset','Release',cwd=src,env=env)
@@ -54,7 +72,7 @@ def build(src,out):
     with tempfile.TemporaryDirectory(prefix='lbpk-',dir=out.parent) as work:
         work=Path(work);install=work/'install';stage=work/'Portable';stage.mkdir()
         cmd('cmake','--install',b,'--config','RelWithDebInfo','--prefix',install,cwd=src,env=env)
-        gather(src,b,install,stage,env)
+        gather(src,b,install,stage,crt)
         # Test a COPY. Never ship the build user's profile, history, or smoke-test cache.
         trial=work/'Moved Test';shutil.copytree(stage,trial);check_gui(trial)
         with zipfile.ZipFile(work/'validated.zip','w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
