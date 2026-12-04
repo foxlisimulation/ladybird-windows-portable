@@ -69,7 +69,15 @@ def build(src,out):
     cmd('cmake','--preset','Release','-B',b,'-DLADYBIRD_BASELINE_CPU_TARGET=ON','-DENABLE_LAGOM_TESTS=OFF','-DBUILD_TESTING=OFF','-DLADYBIRD_BUILD_QT=ON','-DLADYBIRD_ENABLE_UPDATE_CHECK=OFF',cwd=src,env=env)
     cmd('cmake','--build',b,'--parallel',os.getenv('LB_JOBS','4'),cwd=src,env=env)
     out.parent.mkdir(parents=True,exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='lbpk-',dir=out.parent) as work:
+    # Stage/trial must live under a SHORT path: the portable runtime dir goes
+    # inside the trial copy and its IPC socket path must fit sockaddr_un
+    # (108 chars). Under the CI workspace path (kit/dist/lbpk-...) the runtime
+    # dir alone was 112 chars, so ladybird.exe only showed "could not
+    # initialize / runtime directory path is too long" and the GUI smoke
+    # timed out. src sits at a short root in CI (the workflow moves it to
+    # <drive>:\lb) and next to the kit locally, so use src.parent. src and
+    # out are on the same drive in both layouts, so os.replace still works.
+    with tempfile.TemporaryDirectory(prefix='lbpk-',dir=src.parent) as work:
         work=Path(work);install=work/'install';stage=work/'Portable';stage.mkdir()
         cmd('cmake','--install',b,'--config','RelWithDebInfo','--prefix',install,cwd=src,env=env)
         gather(src,b,install,stage,crt)
