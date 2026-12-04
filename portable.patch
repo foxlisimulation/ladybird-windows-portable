@@ -17,7 +17,21 @@ diff --git a/Libraries/LibWebView/Application.cpp b/Libraries/LibWebView/Applica
 index 920e2db..19c4dfd 100644
 --- a/Libraries/LibWebView/Application.cpp
 +++ b/Libraries/LibWebView/Application.cpp
-@@ -823,6 +823,19 @@ ErrorOr<void> Application::create_profile([[maybe_unused]] Optional<StringView>
+@@ -740,7 +740,13 @@
+         if (m_browser_options.raw_urls.is_empty())
+             m_browser_options.urls = { URL::about_welcome() };
+         else if (!m_browser_options.urls.contains_slow(URL::about_welcome()))
++#if defined(AK_OS_WINDOWS)
++            // A URL supplied to the portable executable must be the active tab.
++            // Keep onboarding available as a second tab on first launch.
++            m_browser_options.urls.append(URL::about_welcome());
++#else
+             m_browser_options.urls.prepend(URL::about_welcome());
++#endif
+     }
+ 
+     m_font_service = FontService::create(m_browser_options.additional_font_directories);
+@@ -823,6 +829,19 @@ ErrorOr<void> Application::create_profile([[maybe_unused]] Optional<StringView>
      }
  #endif
  
@@ -37,7 +51,7 @@ index 920e2db..19c4dfd 100644
      ProfileRoots profile_roots {
          .config = Core::StandardPaths::config_directory(),
          .data = Core::StandardPaths::user_data_directory(),
-@@ -830,10 +843,6 @@ ErrorOr<void> Application::create_profile([[maybe_unused]] Optional<StringView>
+@@ -830,10 +849,6 @@ ErrorOr<void> Application::create_profile([[maybe_unused]] Optional<StringView>
          .runtime = TRY(Core::StandardPaths::runtime_directory()),
          .temporary = Core::StandardPaths::tempfile_directory(),
      };
