@@ -5,6 +5,15 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  # vcpkg binary cache: a plain folder that actions/cache restores/saves between runs.
+  # Ladybird's vcpkg step reads VCPKG_BINARY_SOURCES automatically.
+  VCPKG_BINARY_SOURCES: "clear;files,C:/vcpkg-cache,readwrite"
+  # sccache as compiler launcher for the CMake build (clang-cl is supported).
+  CMAKE_C_COMPILER_LAUNCHER: sccache
+  CMAKE_CXX_COMPILER_LAUNCHER: sccache
+  SCCACHE_DIR: C:/sccache
+  SCCACHE_CACHE_SIZE: "10G"
 jobs:
   native:
     runs-on: windows-2025
@@ -23,6 +32,31 @@ jobs:
           ref: a9d8e1e8bd44e1d4d4d605759ef8e99ad3446a36
           path: upstream
           persist-credentials: false
+      # ---- caches (the whole point of this variant) ----
+      - name: Cache vcpkg binary packages
+        uses: actions/cache@v4
+        with:
+          path: C:/vcpkg-cache
+          # Key includes the upstream commit + vcpkg manifest hash: deps only
+          # rebuild when the dependency set actually changes.
+          key: vcpkg-bin-${{ hashFiles('upstream/Toolchain/Tarballs/vcpkg/**', 'upstream/vcpkg.json', 'upstream/vcpkg-configuration.json') }}-a9d8e1e8
+          restore-keys: |
+            vcpkg-bin-
+      - name: Cache sccache compile cache
+        uses: actions/cache@v4
+        with:
+          path: C:/sccache
+          key: sccache-${{ github.sha }}
+          restore-keys: |
+            sccache-
+      - name: Cache vcpkg downloads
+        uses: actions/cache@v4
+        with:
+          path: upstream/Build/vcpkg-release/downloads
+          key: vcpkg-downloads-a9d8e1e8
+          restore-keys: |
+            vcpkg-downloads-
+      # ---- unchanged from the original workflow below ----
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -46,6 +80,10 @@ jobs:
           Invoke-WebRequest "https://github.com/bytecodealliance/wasm-tools/releases/download/v$v/$n.zip" -OutFile $z
           Expand-Archive $z -DestinationPath $dst
           (Get-ChildItem $dst -Filter wasm-tools.exe -Recurse | Select-Object -First 1).DirectoryName >> $env:GITHUB_PATH
+      - name: Show sccache stats before build
+        shell: pwsh
+        run: sccache --show-stats
+        continue-on-error: true
       - name: Build engine and UI, verify GUI and moving the profile
         shell: pwsh
         run: |
@@ -53,6 +91,18 @@ jobs:
           [IO.Directory]::Move((Join-Path $env:GITHUB_WORKSPACE 'upstream'), $src)
           python kit/build.py $src
           exit $LASTEXITCODE
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-${{ github.run_number }}
+          path: |
+            C:/lb/Build/portable-native/CMakeFiles/CMakeOutput.log
+            C:/lb/Build/portable-native/CMakeFiles/CMakeError.log
+            C:/lb/Build/vcpkg-release/**/vcpkg-manifest-install.log
+            C:/lb/Build/**/*.log
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: Ladybird-Portable-x64
